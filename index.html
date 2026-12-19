@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#0e1116">
+<title>공부 지킴이</title>
+<style>
+:root{color-scheme:dark;--bg:#0e1116;--card:#171b22;--ink:#eef1f5;--dim:#9aa4b2;--ok:#00a05a;--warn:#ffb400;--bad:#e6261f;--acc:#0a5cff}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Apple SD Gothic Neo","Noto Sans KR",sans-serif}
+h1{font-size:26px;margin:0}
+button,select,input{font:inherit}
+button{min-height:48px;border:0;border-radius:12px;padding:0 18px;font-weight:700;background:var(--acc);color:#fff;cursor:pointer}
+button.sub{background:#2a313c}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid var(--warn);outline-offset:2px}
+.wrap{max-width:720px;margin:0 auto;padding:16px}
+.card{background:var(--card);border-radius:16px;padding:16px;margin-top:12px}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.dim{color:var(--dim);font-size:14px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+#stage{position:relative;border-radius:16px;overflow:hidden;background:#000;aspect-ratio:3/4;max-height:62vh;margin:0 auto}
+#stage video,#stage canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+#stage.mirror video,#stage.mirror canvas{transform:scaleX(-1)}
+#badge{position:absolute;left:12px;top:12px;padding:6px 12px;border-radius:99px;font-weight:800;background:#000a}
+#alert{position:fixed;inset:0;display:none;align-items:center;justify-content:center;flex-direction:column;gap:16px;background:var(--bad);color:#fff;text-align:center;padding:24px;z-index:9}
+#alert b{font-size:clamp(34px,9vw,64px);line-height:1.15}
+#alert.on{display:flex;animation:fl .6s ease-in-out 3}
+@keyframes fl{50%{opacity:.6}}
+.stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;text-align:center}
+.stats div{background:#0e1116;border-radius:12px;padding:10px 4px}
+.stats strong{display:block;font-size:22px}
+label.f{display:grid;grid-template-columns:minmax(0,1fr) 120px;gap:8px;align-items:center;margin:8px 0}
+label.f input,label.f select{min-height:44px;border-radius:10px;border:1px solid #333b47;background:#0e1116;color:var(--ink);padding:0 10px;width:100%}
+#log{max-height:180px;overflow:auto;font-size:14px;margin:0;padding-left:18px}
+#msg{color:var(--warn);font-weight:700}
+</style>
+<div class="wrap">
+  <div class="row" style="justify-content:space-between">
+    <h1>공부 지킴이</h1><span class="dim">영상은 저장·전송하지 않고 이 기기 안에서만 분석</span>
+  </div>
+
+  <div class="card" id="setup">
+    <label class="f">기기 역할
+      <select id="role">
+        <option value="face">정면: 졸음·딴짓·자리비움</option>
+        <option value="desk">위/옆: 휴대폰 사용·자리비움</option>
+        <option value="both">1대로 모두</option>
+      </select></label>
+    <label class="f">카메라
+      <select id="cam"><option value="user">전면</option><option value="environment">후면</option></select></label>
+    <p class="dim" id="roleHelp"></p>
+    <div class="row"><button id="start">시작</button><span id="msg"></span></div>
+  </div>
+
+  <div id="run" hidden>
+    <div id="stage" class="card" style="padding:0"><video id="v" playsinline muted></video><canvas id="c"></canvas><span id="badge">준비 중</span></div>
+    <div class="card">
+      <div class="stats">
+        <div><span class="dim">공부 시간</span><strong id="sFocus">0분</strong></div>
+        <div><span class="dim">집중률</span><strong id="sRate">-</strong></div>
+        <div><span class="dim">경고</span><strong id="sCnt">0회</strong></div>
+      </div>
+      <p class="dim" id="sDetail" style="margin:10px 0 0"></p>
+      <div class="row" style="margin-top:12px"><button class="sub" id="recal">자세 다시 보정</button><button class="sub" id="test">경고 시험</button><button class="sub" id="stop">종료</button></div>
+    </div>
+    <div class="card"><b>기록</b><ol id="log"></ol></div>
+  </div>
+
+  <details class="card">
+    <summary><b>설정</b> (기기에 저장)</summary>
+    <div id="cfg"></div>
+    <p class="dim">경고 문구는 음성으로 읽습니다. 빈칸이면 기본 문구를 씁니다.</p>
+    <div id="cfgMsg"></div>
+    <button class="sub" id="reset">기본값으로</button>
+  </details>
+</div>
+<div id="alert" role="alert"><b id="aTxt"></b><button class="sub" id="aClose">확인</button></div>
+
+<script>/* 공부 감시 판정 로직: 카메라 분석값을 받아 경고 종류를 결정한다. 브라우저와 Node 양쪽에서 동작한다. */
+(function (root) {
+  const DEFAULTS = {
+    drowsySec: 3,      // 눈 감김이 이 시간 이상 이어지면 졸음
+    distractSec: 8,    // 고개 돌림이 이 시간 이상 이어지면 딴짓
+    absentSec: 15,     // 얼굴이 이 시간 이상 안 보이면 자리비움
+    phoneSec: 3,       // 최근 이 시간 동안 휴대폰이 보인 비율로 판정
+    phoneRatio: 0.6,   // 휴대폰 감지 비율 기준
+    yawDeg: 35,        // 기준 자세 대비 좌우 회전 각도
+    cooldownSec: 20,   // 같은 경고 재발송 최소 간격
+    eyeThr: 0.55       // 눈 감김 점수 기준(보정 후 덮어씀)
+  };
+  const PRIORITY = ['phone', 'drowsy', 'distract', 'absent'];
+
+  function rotationFromMatrix(m) {
+    // MediaPipe 4x4 행렬은 열 우선 배열. R[i][j] = m[j*4+i]
+    const R = (i, j) => m[j * 4 + i];
+    const pitch = Math.atan2(R(2, 1), R(2, 2)) * 180 / Math.PI;
+    const yaw = Math.atan2(-R(2, 0), Math.hypot(R(2, 1), R(2, 2))) * 180 / Math.PI;
+    return { yaw, pitch };
+  }
+
+  function angleDiff(a, b) {
+    let d = a - b;
+    while (d > 180) d -= 360;
+    while (d < -180) d += 360;
+    return d;
+  }
+
+  function createJudge(opts) {
+    const s = Object.assign({}, DEFAULTS, opts || {});
+    const base = { yaw: 0, pitch: 0, eye: 0.2, calibrated: false };
+    const st = {
+      eyeEma: null, eyeSince: null, turnSince: null, goneSince: null,
+      phoneHits: [], lastAlert: {}, focusMs: 0, totalMs: 0, lastT: null,
+      counts: { phone: 0, drowsy: 0, distract: 0, absent: 0 }
+    };
+    let calib = null;
+
+    function startCalibration() { calib = { eye: [], yaw: [], pitch: [] }; }
+    function finishCalibration() {
+      if (!calib || calib.eye.length < 5) { calib = null; return false; }
+      const avg = a => a.reduce((x, y) => x + y, 0) / a.length;
+      base.eye = avg(calib.eye); base.yaw = avg(calib.yaw); base.pitch = avg(calib.pitch);
+      s.eyeThr = Math.min(0.85, Math.max(0.45, base.eye + 0.3));
+      base.calibrated = true; calib = null; return true;
+    }
+
+    // f = { t(ms), face(bool), eye(0~1), yaw(deg), pitch(deg) }
+    function update(f) {
+      const t = f.t;
+      const dt = st.lastT == null ? 0 : Math.min(1000, Math.max(0, t - st.lastT));
+      st.lastT = t; st.totalMs += dt;
+      if (calib && f.face) { calib.eye.push(f.eye); calib.yaw.push(f.yaw); calib.pitch.push(f.pitch); }
+
+      const active = {};
+      if (!f.face) {
+        if (st.goneSince == null) st.goneSince = t;
+        st.eyeSince = null; st.turnSince = null; st.eyeEma = null;
+        if (t - st.goneSince >= s.absentSec * 1000) active.absent = true;
+      } else {
+        st.goneSince = null;
+        st.eyeEma = st.eyeEma == null ? f.eye : st.eyeEma * 0.6 + f.eye * 0.4;
+        if (st.eyeEma >= s.eyeThr) { if (st.eyeSince == null) st.eyeSince = t; }
+        else st.eyeSince = null;
+        if (st.eyeSince != null && t - st.eyeSince >= s.drowsySec * 1000) active.drowsy = true;
+
+        if (Math.abs(angleDiff(f.yaw, base.yaw)) >= s.yawDeg) { if (st.turnSince == null) st.turnSince = t; }
+        else st.turnSince = null;
+        if (st.turnSince != null && t - st.turnSince >= s.distractSec * 1000) active.distract = true;
+      }
+
+      const win = s.phoneSec * 1000;
+      st.phoneHits = st.phoneHits.filter(h => t - h.t <= win);
+      if (st.phoneHits.length >= 3) {
+        const span = t - st.phoneHits[0].t;
+        const ratio = st.phoneHits.filter(h => h.hit).length / st.phoneHits.length;
+        if (span >= win * 0.6 && ratio >= s.phoneRatio) active.phone = true;
+      }
+
+      if (f.face && !Object.keys(active).length) st.focusMs += dt;
+
+      let alert = null;
+      for (const k of PRIORITY) {
+        if (!active[k]) continue;
+        const last = st.lastAlert[k];
+        if (last == null || t - last >= s.cooldownSec * 1000) {
+          st.lastAlert[k] = t; st.counts[k]++; alert = k;
+        }
+        break; // 가장 우선순위 높은 상태 하나만 처리
+      }
+      return { alert, active, eyeScore: st.eyeEma, state: Object.keys(active)[0] ? PRIORITY.find(k => active[k]) : (f.face ? 'focus' : 'nobody') };
+    }
+
+    // 휴대폰 감지 결과는 객체 감지기를 돌릴 때마다 따로 넣는다
+    function pushPhone(t, hit) { st.phoneHits.push({ t, hit: !!hit }); }
+
+    function stats() {
+      return { focusMs: st.focusMs, totalMs: st.totalMs, counts: Object.assign({}, st.counts) };
+    }
+
+    return { update, pushPhone, stats, startCalibration, finishCalibration, settings: s, base };
+  }
+
+  const api = { createJudge, rotationFromMatrix, angleDiff, DEFAULTS };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+  else root.StudyJudge = api;
+})(typeof self !== 'undefined' ? self : this);
+</script>
+<script type="module">
+{
+const MP = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0';
+const FACE_MODEL = 'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task';
+const OBJ_MODEL = 'https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/float16/1/efficientdet_lite0.tflite';
+const $ = id => document.getElementById(id);
+const NAMES = { phone: '휴대폰', drowsy: '졸음', distract: '딴짓', absent: '자리비움' };
+const MSG = { phone: '휴대폰 내려놓고 공부하자!', drowsy: '졸고 있어요. 일어나서 기지개 켜고 다시 집중!', distract: '고개를 돌린 지 오래됐어요. 책으로 돌아오자!', absent: '자리를 비웠네요. 돌아와서 공부를 계속하자!' };
+const NUMS = [
+  ['drowsySec', '졸음 판정(초)', 1, 15], ['distractSec', '딴짓 판정(초)', 3, 60], ['absentSec', '자리비움 판정(초)', 5, 300],
+  ['yawDeg', '고개 돌림 각도(도)', 15, 70], ['cooldownSec', '같은 경고 간격(초)', 5, 300], ['volume', '음량(0~10)', 0, 10]
+];
+const ROLE_HELP = {
+  face: '공기계를 책상 앞쪽에 세워 얼굴이 정면으로 보이게 둡니다. 시작 후 4초 동안 평소 책 보는 자세를 유지하면 자세 기준을 잡습니다.',
+  desk: '공기계를 책상 위나 옆 높은 곳에 두어 책상 면과 손이 보이게 둡니다. 휴대폰이 화면에 3초 이상 보이면 경고합니다.',
+  both: '1대로 얼굴과 휴대폰을 함께 봅니다. 손에 든 휴대폰이 화면에 안 잡히면 휴대폰 감지가 어렵습니다.'
+};
+
+let cfg = { role: 'face', cam: 'user', volume: 8, texts: {} };
+try { Object.assign(cfg, JSON.parse(localStorage.getItem('sg_cfg') || '{}')); } catch (e) {}
+const save = () => { try { localStorage.setItem('sg_cfg', JSON.stringify(cfg)); } catch (e) {} };
+const D = StudyJudge.DEFAULTS;
+const val = k => cfg[k] ?? D[k];
+
+function drawCfg() {
+  $('cfg').innerHTML = NUMS.map(([k, l, mn, mx]) => `<label class="f">${l}<input type="number" id="n_${k}" min="${mn}" max="${mx}" value="${val(k)}" inputmode="numeric"></label>`).join('')
+    + Object.keys(MSG).map(k => `<label class="f" style="grid-template-columns:1fr">${NAMES[k]} 경고 문구<input id="t_${k}" placeholder="${MSG[k]}"></label>`).join('');
+  for (const k of Object.keys(MSG)) $('t_' + k).value = cfg.texts[k] || '';
+  for (const [k, , mn, mx] of NUMS) $('n_' + k).onchange = e => { const n = Math.min(mx, Math.max(mn, +e.target.value || mn)); e.target.value = n; cfg[k] = n; save(); if (judge && k in judge.settings) judge.settings[k] = n; };
+  for (const k of Object.keys(MSG)) $('t_' + k).oninput = e => { cfg.texts[k] = e.target.value.trim(); save(); };
+}
+drawCfg();
+$('reset').onclick = () => { cfg = { role: cfg.role, cam: cfg.cam, volume: 8, texts: {} }; save(); drawCfg(); };
+$('role').value = cfg.role; $('cam').value = cfg.cam;
+const help = () => $('roleHelp').textContent = ROLE_HELP[$('role').value];
+help();
+$('role').onchange = () => { cfg.role = $('role').value; if (cfg.role === 'desk') $('cam').value = cfg.cam = 'environment'; save(); help(); };
+$('cam').onchange = () => { cfg.cam = $('cam').value; save(); };
+
+// ---- 경고 출력: 음성 + 소리 + 진동 + 화면 ----
+let ac = null;
+function beep() {
+  try {
+    ac = ac || new AudioContext();
+    const g = ac.createGain(); g.gain.value = 0.05 * val('volume'); g.connect(ac.destination);
+    [0, .25, .5].forEach(d => { const o = ac.createOscillator(); o.frequency.value = 880; o.connect(g); o.start(ac.currentTime + d); o.stop(ac.currentTime + d + .15); });
+  } catch (e) {}
+}
+function speak(t) {
+  try {
+    speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(t); u.lang = 'ko-KR'; u.volume = val('volume') / 10; u.rate = 1;
+    const ko = speechSynthesis.getVoices().find(v => v.lang && v.lang.startsWith('ko')); if (ko) u.voice = ko;
+    setTimeout(() => speechSynthesis.speak(u), 700);
+  } catch (e) {}
+}
+function fire(kind) {
+  const t = cfg.texts[kind] || MSG[kind];
+  $('aTxt').textContent = t; $('alert').classList.remove('on'); void $('alert').offsetWidth; $('alert').classList.add('on');
+  beep(); speak(t); try { navigator.vibrate && navigator.vibrate([400, 200, 400]); } catch (e) {}
+  const li = document.createElement('li'); li.textContent = `${new Date().toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })} ${NAMES[kind]}`;
+  $('log').prepend(li);
+  clearTimeout(fire.h); fire.h = setTimeout(() => $('alert').classList.remove('on'), 6000);
+}
+$('aClose').onclick = () => $('alert').classList.remove('on');
+$('test').onclick = () => fire('drowsy');
+
+// ---- 카메라 분석 ----
+let judge, face, obj, stream, wake, running = false, lastObj = 0, lastFrame = 0, personSeen = 0, calibUntil = 0;
+const v = $('v'), cv = $('c'), cx = cv.getContext('2d');
+
+async function loadModels(role) {
+  $('msg').textContent = '분석 엔진 내려받는 중 (처음 1회 약 10MB)…';
+  const { FilesetResolver, FaceLandmarker, ObjectDetector } = await import(MP + '/vision_bundle.mjs');
+  const fs = await FilesetResolver.forVisionTasks(MP + '/wasm');
+  const mk = async (C, o) => { try { return await C.createFromOptions(fs, { ...o, baseOptions: { ...o.baseOptions, delegate: 'GPU' } }); } catch (e) { return await C.createFromOptions(fs, { ...o, baseOptions: { ...o.baseOptions, delegate: 'CPU' } }); } };
+  if (role !== 'desk' && !face) face = await mk(FaceLandmarker, { baseOptions: { modelAssetPath: FACE_MODEL }, runningMode: 'VIDEO', numFaces: 1, outputFaceBlendshapes: true, outputFacialTransformationMatrixes: true });
+  if (role !== 'face' && !obj) obj = await mk(ObjectDetector, { baseOptions: { modelAssetPath: OBJ_MODEL }, runningMode: 'VIDEO', scoreThreshold: 0.35, maxResults: 5, categoryAllowlist: ['cell phone', 'person'] });
+}
+
+async function start() {
+  $('start').disabled = true; $('msg').textContent = '';
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: cfg.cam, width: { ideal: 640 }, height: { ideal: 480 } }, audio: false });
+  } catch (e) {
+    $('msg').textContent = '카메라를 열 수 없습니다. 브라우저 카메라 권한을 허용하고 https 주소로 열었는지 확인하세요.'; $('start').disabled = false; return;
+  }
+  try { await loadModels(cfg.role); }
+  catch (e) { $('msg').textContent = '분석 엔진을 내려받지 못했습니다. 인터넷 연결을 확인하세요. (' + e.message + ')'; stream.getTracks().forEach(t => t.stop()); $('start').disabled = false; return; }
+  v.srcObject = stream; await v.play();
+  $('stage').classList.toggle('mirror', cfg.cam === 'user');
+  judge = StudyJudge.createJudge(Object.fromEntries(NUMS.filter(([k]) => k in D).map(([k]) => [k, val(k)])));
+  speak('공부 지킴이를 시작합니다. 평소 공부하는 자세로 4초간 있어 주세요.');
+  calibrate();
+  try { wake = await navigator.wakeLock?.request('screen'); } catch (e) {}
+  $('setup').hidden = true; $('run').hidden = false; $('msg').textContent = '';
+  running = true; requestAnimationFrame(loop);
+}
+function calibrate() {
+  if (cfg.role === 'desk') return;
+  judge.startCalibration(); calibUntil = performance.now() + 4000;
+}
+$('recal').onclick = () => { if (judge) { calibrate(); speak('평소 공부하는 자세로 4초간 있어 주세요.'); } };
+
+function loop(now) {
+  if (!running) return;
+  requestAnimationFrame(loop);
+  if (now - lastFrame < 100 || v.readyState < 2) return; // 약 10fps로 제한해 배터리 절약
+  lastFrame = now;
+  cv.width = v.videoWidth; cv.height = v.videoHeight; cx.clearRect(0, 0, cv.width, cv.height);
+  let f = { t: now, face: true, eye: 0, yaw: judge.base.yaw, pitch: 0 };
+
+  if (obj && now - lastObj >= 500) {
+    lastObj = now;
+    const r = obj.detectForVideo(v, now);
+    let phone = false;
+    for (const d of r.detections) {
+      const c = d.categories[0].categoryName, b = d.boundingBox;
+      if (c === 'person') personSeen = now;
+      if (c === 'cell phone') { phone = true; cx.strokeStyle = '#e6261f'; cx.lineWidth = 4; cx.strokeRect(b.originX, b.originY, b.width, b.height); }
+    }
+    judge.pushPhone(now, phone);
+  }
+  if (face) {
+    const r = face.detectForVideo(v, now);
+    if (r.faceLandmarks.length) {
+      const bs = r.faceBlendshapes[0].categories, g = n => (bs.find(c => c.categoryName === n) || {}).score || 0;
+      const rot = StudyJudge.rotationFromMatrix(r.facialTransformationMatrixes[0].data);
+      f = { t: now, face: true, eye: (g('eyeBlinkLeft') + g('eyeBlinkRight')) / 2, yaw: rot.yaw, pitch: rot.pitch };
+      cx.fillStyle = '#00a05a';
+      for (const p of r.faceLandmarks[0].filter((_, i) => i % 8 === 0)) cx.fillRect(p.x * cv.width - 2, p.y * cv.height - 2, 4, 4);
+    } else f.face = false;
+  } else {
+    f.face = now - personSeen < 3000; // 책상 모드: 사람이 3초 안에 보였으면 자리에 있음
+  }
+
+  if (calibUntil && now >= calibUntil) { calibUntil = 0; speak(judge.finishCalibration() ? '보정 완료. 열공하세요!' : '얼굴이 잘 보이지 않아요. 기기 위치를 조정해 주세요.'); }
+  const res = judge.update(f);
+  if (res.alert && !calibUntil) fire(res.alert);
+
+  const B = { focus: ['집중 중', '#00a05a'], nobody: ['얼굴 찾는 중', '#2a313c'], phone: ['휴대폰', '#e6261f'], drowsy: ['졸음', '#e6261f'], distract: ['딴짓', '#ffb400'], absent: ['자리비움', '#ffb400'] }[res.state];
+  $('badge').textContent = calibUntil ? '자세 보정 중…' : B[0]; $('badge').style.background = calibUntil ? '#0a5cff' : B[1];
+  const s = judge.stats(), n = Object.values(s.counts).reduce((a, b) => a + b, 0);
+  $('sFocus').textContent = Math.floor(s.focusMs / 60000) + '분';
+  $('sRate').textContent = s.totalMs > 60000 ? Math.round(s.focusMs / s.totalMs * 100) + '%' : '-';
+  $('sCnt').textContent = n + '회';
+  $('sDetail').textContent = Object.keys(NAMES).map(k => `${NAMES[k]} ${s.counts[k]}`).join(' · ');
+}
+
+$('start').onclick = start;
+$('stop').onclick = () => {
+  running = false; stream?.getTracks().forEach(t => t.stop()); try { wake?.release(); } catch (e) {}
+  const s = judge.stats(); speak(`오늘 공부 시간 ${Math.floor(s.focusMs / 60000)}분입니다. 수고했어요.`);
+  $('run').hidden = true; $('setup').hidden = false; $('start').disabled = false;
+};
+document.addEventListener('visibilitychange', async () => { if (running && document.visibilityState === 'visible') { try { wake = await navigator.wakeLock?.request('screen'); } catch (e) {} } });
+}
+</script>
+</body>
+</html>
